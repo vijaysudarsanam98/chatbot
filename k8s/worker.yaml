@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: chatbot-worker }
+  template:
+    metadata:
+      labels: { app: chatbot-worker }
+    spec:
+      containers:
+        - name: worker
+          image: chatbot:v4
+          imagePullPolicy: IfNotPresent
+          command: ["node", "worker.js"]
+          env:
+            - { name: DATABASE_URL, value: "postgres://chatbot:chatbot@postgres:5432/chatbot" }
+            - { name: REDIS_URL, value: "redis://redis:6379" }

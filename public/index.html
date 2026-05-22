@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Chatbot</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, sans-serif; margin: 0; height: 100vh; display: flex; }
+    aside { width: 260px; border-right: 1px solid #e5e7eb; background: #f9fafb; padding: 1rem; overflow-y: auto; display: flex; flex-direction: column; }
+    aside h3 { margin: 0 0 .5rem; font-size: .9rem; color: #6b7280; }
+    #newChat { padding: .5rem; background: #2563eb; color: white; border: 0; border-radius: 6px; cursor: pointer; margin-bottom: 1rem; }
+    .session { padding: .5rem; border-radius: 6px; cursor: pointer; font-size: .85rem; margin-bottom: .25rem; }
+    .session:hover { background: #e5e7eb; }
+    .session.active { background: #dbeafe; }
+    .session .meta { font-size: .7rem; color: #888; }
+    main { flex: 1; display: flex; flex-direction: column; padding: 1rem; min-width: 0; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: .5rem; }
+    .top a { font-size: .85rem; color: #2563eb; text-decoration: none; }
+    #log { flex: 1; border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem; overflow-y: auto; background: #fafafa; }
+    .msg { margin: .5rem 0; padding: .5rem .75rem; border-radius: 8px; max-width: 80%; white-space: pre-wrap; word-wrap: break-word; }
+    .user { background: #d6e9ff; margin-left: auto; }
+    .bot { background: #eee; }
+    .meta { font-size: .7rem; color: #888; margin-top: .25rem; }
+    form { display: flex; gap: .5rem; margin-top: 1rem; }
+    input { flex: 1; padding: .6rem; border: 1px solid #ccc; border-radius: 6px; }
+    button { padding: .6rem 1rem; border: 0; background: #2563eb; color: white; border-radius: 6px; cursor: pointer; }
+    button.cancel { background: #dc2626; }
+    button:disabled { opacity: .5; }
+  </style>
+</head>
+<body>
+  <aside>
+    <button id="newChat">+ New chat</button>
+    <h3>Conversations</h3>
+    <div id="sessions"></div>
+  </aside>
+  <main>
+    <div class="top">
+      <h2 id="title">Gemini Chatbot</h2>
+      <a href="/dashboard.html">Dashboard →</a>
+    </div>
+    <div id="log"></div>
+    <form id="f">
+      <select id="provider">
+        <option value="gemini">Gemini</option>
+        <option value="groq">Groq (Llama)</option>
+      </select>
+      <input id="m" placeholder="Ask something..." autocomplete="off" required />
+      <button id="send" type="submit">Send</button>
+      <button id="cancel" type="button" class="cancel" style="display:none">Cancel</button>
+    </form>
+  </main>
+
+  <script>
+    const log = document.getElementById('log');
+    const form = document.getElementById('f');
+    const input = document.getElementById('m');
+    const sendBtn = document.getElementById('send');
+    const cancelBtn = document.getElementById('cancel');
+    const sessionsEl = document.getElementById('sessions');
+    const newChatBtn = document.getElementById('newChat');
+    let sessionId = null;
+    let abortCtrl = null;
+
+    function addMsg(role, text, meta) {
+      const div = document.createElement('div');
+      div.className = 'msg ' + (role === 'user' ? 'user' : 'bot');
+      div.textContent = text;
+      if (meta) {
+        const m = document.createElement('div');
+        m.className = 'meta';
+        m.textContent = meta;
+        div.appendChild(m);
+      }
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+      return div;
+    }
+
+    async function loadSessions() {
+      const r = await fetch('/sessions');
+      const list = await r.json();
+      sessionsEl.innerHTML = '';
+      for (const s of list) {
+        const d = document.createElement('div');
+        d.className = 'session' + (s.session_id === sessionId ? ' active' : '');
+        d.innerHTML = `<div>${(s.title || 'New chat').replace(/</g,'&lt;')}</div>
+                       <div class="meta">${s.turns} turns</div>`;
+        d.onclick = () => loadConversation(s.session_id);
+        sessionsEl.appendChild(d);
+      }
+    }
+
+    async function loadConversation(id) {
+      sessionId = id;
+      log.innerHTML = '';
+      const r = await fetch(`/sessions/${id}/history`);
+      const turns = await r.json();
+      for (const t of turns) {
+        addMsg('user', t.q);
+        addMsg('bot', t.a);
+      }
+      loadSessions();
+    }
+
+    newChatBtn.onclick = () => {
+      sessionId = null;
+      log.innerHTML = '';
+      loadSessions();
+      input.focus();
+    };
+
+    cancelBtn.onclick = () => {
+      if (abortCtrl) abortCtrl.abort();
+    };
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const message = input.value.trim();
+      if (!message) return;
+      addMsg('user', message);
+      input.value = '';
+      sendBtn.disabled = true;
+      cancelBtn.style.display = '';
+      abortCtrl = new AbortController();
+
+      const botDiv = addMsg('bot', '');
+      let metaDiv = null;
+
+      try {
+        const r = await fetch('/chat/stream', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId, message, provider: document.getElementById('provider').value }),
+          signal: abortCtrl.signal,
+        });
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = '';
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const events = buf.split('\n\n');
+          buf = events.pop();
+          for (const ev of events) {
+            const lines = ev.split('\n');
+            const type = lines.find(l => l.startsWith('event: '))?.slice(7);
+            const data = JSON.parse(lines.find(l => l.startsWith('data: '))?.slice(6) || '{}');
+            if (type === 'session') {
+              sessionId = data.sessionId;
+            } else if (type === 'delta') {
+              botDiv.textContent += data.text;
+              log.scrollTop = log.scrollHeight;
+            } else if (type === 'done') {
+              metaDiv = document.createElement('div');
+              metaDiv.className = 'meta';
+              metaDiv.textContent = `${data.latencyMs}ms · ${data.requestId.slice(0,8)}`;
+              botDiv.appendChild(metaDiv);
+            } else if (type === 'error') {
+              botDiv.textContent += `\n[${data.error}]`;
+            }
+          }
+        }
+      } catch (err) {
+        if (err.name !== 'AbortError') botDiv.textContent += `\nError: ${err.message}`;
+        else botDiv.textContent += '\n[cancelled]';
+      } finally {
+        sendBtn.disabled = false;
+        cancelBtn.style.display = 'none';
+        abortCtrl = null;
+        input.focus();
+        loadSessions();
+      }
+    });
+
+    loadSessions();
+  </script>
+</body>
+</html>

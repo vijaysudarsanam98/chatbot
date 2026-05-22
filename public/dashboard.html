@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Inference Dashboard</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 1100px; margin: 2rem auto; padding: 0 1rem; }
+    h1 { margin: 0 0 .5rem; }
+    .top { display: flex; justify-content: space-between; align-items: center; }
+    .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; margin: 1rem 0; }
+    .card { padding: 1rem; border: 1px solid #e5e7eb; border-radius: 8px; background: #f9fafb; }
+    .card .label { font-size: .75rem; color: #6b7280; text-transform: uppercase; }
+    .card .value { font-size: 1.75rem; font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: .85rem; }
+    th, td { padding: .5rem; border-bottom: 1px solid #eee; text-align: left; }
+    th { background: #f3f4f6; }
+    .status-success { color: #16a34a; }
+    .status-error { color: #dc2626; }
+    .status-cancelled { color: #ea580c; }
+    canvas { width: 100%; height: 160px; border: 1px solid #e5e7eb; border-radius: 8px; }
+    section { margin: 1.5rem 0; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h1>Inference Dashboard <span style="font-size:.75rem; color:#6b7280;">(last 24h)</span></h1>
+    <a href="/">← Chat</a>
+  </div>
+
+  <div class="cards">
+    <div class="card"><div class="label">Total Requests</div><div class="value" id="c-total">–</div></div>
+    <div class="card"><div class="label">Avg Latency</div><div class="value" id="c-latency">–</div></div>
+    <div class="card"><div class="label">Errors</div><div class="value" id="c-errors">–</div></div>
+    <div class="card"><div class="label">Tokens</div><div class="value" id="c-tokens">–</div></div>
+  </div>
+
+  <section>
+    <h3>Requests per minute</h3>
+    <canvas id="chart" width="1080" height="160"></canvas>
+  </section>
+
+  <section>
+    <h3>By model</h3>
+    <table id="t-model"><thead><tr><th>Model</th><th>Requests</th><th>Avg Latency (ms)</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <section>
+    <h3>Recent</h3>
+    <table id="t-recent"><thead><tr><th>Time</th><th>Status</th><th>Model</th><th>Latency</th><th>Tokens</th><th>Request</th></tr></thead><tbody></tbody></table>
+  </section>
+
+  <script>
+    function fmt(n) { return n == null ? '–' : Number(n).toLocaleString(); }
+
+    function drawChart(canvas, points) {
+      const ctx = canvas.getContext('2d');
+      const W = canvas.width, H = canvas.height, PAD = 24;
+      ctx.clearRect(0, 0, W, H);
+      if (!points.length) {
+        ctx.fillStyle = '#888'; ctx.fillText('No data yet', W/2 - 30, H/2);
+        return;
+      }
+      const max = Math.max(...points.map(p => +p.requests), 1);
+      ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2; ctx.beginPath();
+      points.forEach((p, i) => {
+        const x = PAD + (i * (W - 2*PAD) / Math.max(points.length - 1, 1));
+        const y = H - PAD - (+p.requests / max) * (H - 2*PAD);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.fillStyle = '#6b7280'; ctx.font = '11px system-ui';
+      ctx.fillText(`max: ${max}`, 4, 12);
+    }
+
+    async function load() {
+      const r = await fetch('/dashboard/stats');
+      const d = await r.json();
+      document.getElementById('c-total').textContent = fmt(d.overall.total);
+      document.getElementById('c-latency').textContent = d.overall.avg_latency_ms ? d.overall.avg_latency_ms + ' ms' : '–';
+      document.getElementById('c-errors').textContent = fmt(d.overall.errors);
+      document.getElementById('c-tokens').textContent = fmt(d.overall.total_tokens);
+
+      drawChart(document.getElementById('chart'), d.timeseries);
+
+      const mb = document.querySelector('#t-model tbody');
+      mb.innerHTML = d.byModel.map(m =>
+        `<tr><td>${m.model}</td><td>${m.count}</td><td>${m.avg_latency ?? '–'}</td></tr>`).join('');
+
+      const rb = document.querySelector('#t-recent tbody');
+      rb.innerHTML = d.recent.map(r => `
+        <tr>
+          <td>${new Date(r.created_at).toLocaleTimeString()}</td>
+          <td class="status-${r.status}">${r.status}</td>
+          <td>${r.model}</td>
+          <td>${r.latency_ms ?? '–'} ms</td>
+          <td>${r.total_tokens ?? '–'}</td>
+          <td><code style="font-size:.75rem">${(r.request_id || '').slice(0,8)}</code></td>
+        </tr>`).join('');
+    }
+    load();
+    setInterval(load, 5000);
+  </script>
+</body>
+</html>
